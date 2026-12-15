@@ -135,6 +135,34 @@
         color: var(--ink);
       }
       .prompt.win { color: var(--gold); }
+      .prompt.over { color: #ffb3ab; }
+      .challenge-row { margin-top: 8px; text-align: center; }
+      .challenge-btn {
+        min-height: 44px;
+        padding: 9px 24px;
+        font-family: inherit;
+        font-size: 17px;
+        font-weight: 800;
+        color: var(--gold);
+        background: rgba(0, 0, 0, 0.25);
+        border: 2px solid var(--gold);
+        border-radius: 999px;
+        cursor: pointer;
+      }
+      .challenge-btn:active { transform: scale(0.97); }
+      .challenge-text {
+        margin: 0 auto;
+        width: fit-content;
+        max-width: 100%;
+        padding: 9px 18px;
+        font-size: 17px;
+        font-weight: 800;
+        color: var(--gold);
+        background: var(--panel);
+        border: 1px solid var(--panel-line);
+        border-radius: 999px;
+        font-variant-numeric: tabular-nums;
+      }
 
       /* ---------- Win banner ---------- */
       .win-banner {
@@ -170,6 +198,13 @@
         cursor: pointer;
       }
       .win-banner button:active { transform: scale(0.97); }
+      .win-banner.missed {
+        background: linear-gradient(180deg, #f7ddd6, #efc0b4);
+        color: #571512;
+        border-color: var(--red);
+      }
+      .win-banner.missed .score { color: #7a241d; }
+      .win-banner.missed button { background: #7a1f24; }
       @keyframes pop {
         from { transform: scale(0.92); opacity: 0; }
         to { transform: scale(1); opacity: 1; }
@@ -471,10 +506,14 @@
           <div class="score-pill" id="lastPill"><span class="score-label">Last game:</span> —</div>
         </div>
         <p class="prompt" id="promptText">Tap a card to discard</p>
+        <div class="challenge-row">
+          <button type="button" class="challenge-btn" id="challengeBtn">Reveal challenge</button>
+          <p class="challenge-text" id="challengeText" aria-live="polite" hidden></p>
+        </div>
       </div>
 
       <div class="win-banner" id="winBanner" role="status">
-        <div class="big">31 — You win!</div>
+        <div class="big" id="bannerBig">31 — You win!</div>
         <div class="sub" id="winSub"></div>
         <div class="score" id="winScore"></div>
         <button type="button" id="winNewBtn">New game</button>
@@ -572,6 +611,22 @@
 
         function cardsText(n) {
           return n + (n === 1 ? " card" : " cards");
+        }
+
+        // Each game secretly picks a challenge: reach exactly 31 using
+        // at most that many cards from the deck. A fresh game picks
+        // 3-8. An older save with no challenge gets one on load, never
+        // lower than the cards already used, so the game is not
+        // already lost; a save already past 8 gets a few cards of
+        // headroom instead.
+        function pickChallenge(cardsAlreadyUsed) {
+          var low = Math.max(3, cardsAlreadyUsed || 0);
+          var high = low <= 8 ? 8 : low + 3;
+          return low + randBelow(high - low + 1);
+        }
+        function validChallenge(v) {
+          return typeof v === "number" && isFinite(v) &&
+            Math.floor(v) === v && v >= 3;
         }
 
         // Play goes in sets of 5 wins. setScores holds the cards-used
@@ -674,10 +729,14 @@
             pendingIndex: null,
             pendingSeventh: null,
             won: false,
+            missed: false,
+            challenge: pickChallenge(0),
+            challengeRevealed: false,
             history: []
           };
           if (handTotal(hand) === 31) {
             s.won = true;
+            s.challengeRevealed = true;
             recordWin(s);
           }
           return s;
@@ -700,7 +759,10 @@
             step: state.step,
             pendingIndex: state.pendingIndex,
             pendingSeventh: state.pendingSeventh || null,
-            won: state.won
+            won: state.won,
+            missed: state.missed,
+            challenge: state.challenge,
+            challengeRevealed: state.challengeRevealed
           };
         }
 
@@ -757,6 +819,20 @@
             s.bestCards = bestOf(setScores);
             if (typeof s.winMessage !== "string") s.winMessage = "";
             s.won = !!s.won;
+            s.missed = !!s.missed;
+            // Older saves have no challenge: assign one now, never
+            // lower than the cards already used. A finished game
+            // (won or missed) has its challenge showing.
+            if (!validChallenge(s.challenge)) {
+              s.challenge = pickChallenge(s.cardsUsed);
+              s.challengeRevealed = s.won || s.missed;
+            } else {
+              s.challengeRevealed = !!s.challengeRevealed || s.won || s.missed;
+            }
+            if (!s.won && s.cardsUsed > s.challenge) {
+              s.missed = true;
+              s.challengeRevealed = true;
+            }
             if (s.pendingIndex !== null &&
                 (typeof s.pendingIndex !== "number" || s.pendingIndex < 0 || s.pendingIndex > 4)) {
               s.pendingIndex = null;
@@ -792,6 +868,11 @@
                 if ("bestCards" in h) h.bestCards = bestOf(hScores);
               }
               if ("winMessage" in h && typeof h.winMessage !== "string") h.winMessage = "";
+              // Snapshots from older saves have no challenge; leave it
+              // out so undo keeps the current game's challenge.
+              if ("challenge" in h && !validChallenge(h.challenge)) delete h.challenge;
+              if ("challengeRevealed" in h) h.challengeRevealed = !!h.challengeRevealed;
+              h.missed = !!h.missed;
             });
             return s;
           } catch (e) {
@@ -802,7 +883,7 @@
         /* ---------- Game actions ---------- */
 
         function discardCard(index) {
-          if (state.won || state.step !== "discard") return;
+          if (state.won || state.missed || state.step !== "discard") return;
           state.history.push(snapshot());
           if (state.history.length > 100) state.history.shift();
           var card = state.hand.splice(index, 1)[0];
@@ -823,7 +904,7 @@
           render();
         }
 
-        function takeCard(card) {
+        function takeCard(card, fromDeck) {
           var at = state.pendingIndex === null ? state.hand.length : state.pendingIndex;
           state.hand.splice(at, 0, card);
           lastPickedIndex = at;
@@ -831,8 +912,15 @@
           state.step = "discard";
           state.turns += 1;
           var justWon = false;
-          if (handTotal(state.hand) === 31) {
+          if (fromDeck && state.cardsUsed > state.challenge) {
+            // The draw that goes over the challenge ends the game,
+            // revealed or not — even if the card makes 31. A missed
+            // challenge records no win; the set carries on.
+            state.missed = true;
+            state.challengeRevealed = true;
+          } else if (handTotal(state.hand) === 31) {
             state.won = true;
+            state.challengeRevealed = true;
             recordWin(state);
             justWon = true;
           }
@@ -842,7 +930,7 @@
         }
 
         function pickFromDeck() {
-          if (state.won || state.step !== "pick") return;
+          if (state.won || state.missed || state.step !== "pick") return;
           if (state.pendingSeventh) return; // seventh discard: pick must come from the discards
           if (state.deck.length === 0) {
             // Deck ran out: shuffle the discard file into a new deck, then draw.
@@ -857,11 +945,11 @@
             }
           }
           state.cardsUsed += 1;
-          takeCard(state.deck.pop());
+          takeCard(state.deck.pop(), true);
         }
 
         function pickFromDiscards(index) {
-          if (state.won || state.step !== "pick") return;
+          if (state.won || state.missed || state.step !== "pick") return;
           var seventh = state.pendingSeventh;
           var card = state.discards.splice(index, 1)[0];
           if (seventh) {
@@ -872,7 +960,14 @@
             state.discards = [seventh];
             state.pendingSeventh = null;
           }
-          takeCard(card);
+          takeCard(card, false);
+        }
+
+        function revealChallenge() {
+          if (state.challengeRevealed) return;
+          state.challengeRevealed = true;
+          save();
+          render();
         }
 
         function undo() {
@@ -908,6 +1003,12 @@
           state.pendingIndex = prev.pendingIndex;
           state.pendingSeventh = validCard(prev.pendingSeventh) ? prev.pendingSeventh : null;
           state.won = prev.won;
+          state.missed = !!prev.missed;
+          if (validChallenge(prev.challenge)) state.challenge = prev.challenge;
+          // Undoing the draw that ended the game restores play, but
+          // the player has seen the challenge, so it stays revealed.
+          state.challengeRevealed =
+            state.challengeRevealed || !!prev.challengeRevealed;
           lastPickedIndex = -1;
           save();
           render();
@@ -952,7 +1053,10 @@
           bestPill: document.getElementById("bestPill"),
           lastPill: document.getElementById("lastPill"),
           promptText: document.getElementById("promptText"),
+          challengeBtn: document.getElementById("challengeBtn"),
+          challengeText: document.getElementById("challengeText"),
           winBanner: document.getElementById("winBanner"),
+          bannerBig: document.getElementById("bannerBig"),
           winSub: document.getElementById("winSub"),
           winScore: document.getElementById("winScore"),
           handRow: document.getElementById("handRow"),
@@ -980,6 +1084,9 @@
           if (state.won) {
             els.promptText.textContent = "31 — you win!";
             els.promptText.className = "prompt win";
+          } else if (state.missed) {
+            els.promptText.textContent = "Challenge missed — game over";
+            els.promptText.className = "prompt over";
           } else if (state.step === "discard") {
             els.promptText.textContent = "Tap a card to discard";
             els.promptText.className = "prompt";
@@ -991,21 +1098,43 @@
             els.promptText.className = "prompt";
           }
 
+          if (state.challengeRevealed) {
+            els.challengeBtn.hidden = true;
+            els.challengeText.hidden = false;
+            els.challengeText.textContent = "Challenge: win in " +
+              cardsText(state.challenge) + " — used " + state.cardsUsed;
+          } else {
+            els.challengeBtn.hidden = false;
+            els.challengeText.hidden = true;
+          }
+
           if (state.won) {
+            els.bannerBig.textContent = "31! Challenge beaten";
             els.winSub.textContent = state.turns === 0
-              ? "31 on the deal!"
-              : "Won in " + state.turns + (state.turns === 1 ? " turn" : " turns");
+              ? "31 on the deal — won in 0 of " + cardsText(state.challenge)
+              : "Won in " + state.cardsUsed + " of " + cardsText(state.challenge) +
+                " · " + state.turns + (state.turns === 1 ? " turn" : " turns");
             els.winScore.textContent = state.winMessage ||
               cardsText(state.cardsUsed) + " used.";
             els.winBanner.className = "win-banner show";
+          } else if (state.missed) {
+            els.bannerBig.textContent = "Challenge missed";
+            els.winSub.textContent = "You needed 31 in " +
+              cardsText(state.challenge) + " — that draw was card " +
+              state.cardsUsed + ".";
+            els.winScore.textContent =
+              "No win recorded. Undo last turn to take back the draw, or start a new game.";
+            els.winBanner.className = "win-banner missed show";
           } else {
             els.winBanner.className = "win-banner";
           }
 
-          els.app.className = state.step === "pick" && !state.won ? "pick-step" : "";
+          els.app.className =
+            state.step === "pick" && !state.won && !state.missed ? "pick-step" : "";
 
           // Hand (with an empty slot where the discarded card was)
-          els.handRow.className = "hand" + (state.step === "discard" && !state.won ? " pickable" : "");
+          els.handRow.className = "hand" +
+            (state.step === "discard" && !state.won && !state.missed ? " pickable" : "");
           els.handRow.innerHTML = "";
           var slot = 0;
           for (var i = 0; i < 5; i++) {
@@ -1024,9 +1153,9 @@
             btn.type = "button";
             btn.className = "card" + (isRed(code) ? " red" : "") +
               (handIndex === lastPickedIndex ? " just-picked" : "");
-            btn.disabled = state.step !== "discard" || state.won;
+            btn.disabled = state.step !== "discard" || state.won || state.missed;
             btn.setAttribute("aria-label",
-              (state.step === "discard" && !state.won ? "Discard " : "") +
+              (state.step === "discard" && !state.won && !state.missed ? "Discard " : "") +
               cardName(code) + ", " + cardValue(code) +
               (cardValue(code) === 1 ? " point" : " points"));
             btn.innerHTML =
@@ -1047,7 +1176,8 @@
           // at 6 down the pick is still free)
           var deckEmpty = state.deck.length === 0;
           var forcedPick = state.step === "pick" && !!state.pendingSeventh;
-          els.deckBtn.disabled = state.step !== "pick" || state.won || forcedPick;
+          els.deckBtn.disabled =
+            state.step !== "pick" || state.won || state.missed || forcedPick;
           els.deckBtn.className = "back deck-btn" + (deckEmpty ? " empty-deck" : "") +
             (els.deckBtn.disabled ? " dimmed" : "");
           els.deckWord.textContent = deckEmpty ? "Shuffle discard file" : "Deck";
@@ -1071,8 +1201,8 @@
               var b = document.createElement("button");
               b.type = "button";
               b.className = "back discard-btn" +
-                (state.step !== "pick" || state.won ? " dimmed" : "");
-              b.disabled = state.step !== "pick" || state.won;
+                (state.step !== "pick" || state.won || state.missed ? " dimmed" : "");
+              b.disabled = state.step !== "pick" || state.won || state.missed;
               b.setAttribute("aria-label", "Pick the " + ordinal(idx + 1) + " discard");
               b.innerHTML = '<span class="pos">' + ordinal(idx + 1) + "</span>";
               b.addEventListener("click", function () { pickFromDiscards(idx); });
@@ -1081,6 +1211,7 @@
           }
         }
 
+        els.challengeBtn.addEventListener("click", revealChallenge);
         els.deckBtn.addEventListener("click", pickFromDeck);
         els.undoBtn.addEventListener("click", undo);
         document.getElementById("newBtn").addEventListener("click", newGame);
