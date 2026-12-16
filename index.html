@@ -136,19 +136,54 @@
       .prompt.win { color: var(--gold); }
       .prompt.over { color: #ffb3ab; }
       .challenge-row { margin-top: 6px; text-align: center; }
-      .challenge-btn {
-        min-height: 42px;
-        padding: 7px 26px;
+      .challenge-picker {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+      }
+      .challenge-picker[hidden] { display: none; }
+      .challenge-step {
+        min-width: 48px;
+        min-height: 44px;
+        padding: 4px 0;
         font-family: inherit;
-        font-size: 17px;
+        font-size: 24px;
         font-weight: 800;
+        line-height: 1;
         color: var(--gold);
         background: rgba(0, 0, 0, 0.25);
         border: 2px solid var(--gold);
         border-radius: 999px;
         cursor: pointer;
       }
-      .challenge-btn:active { transform: scale(0.97); }
+      .challenge-step:disabled { opacity: 0.35; cursor: default; }
+      .challenge-step:active:not(:disabled) { transform: scale(0.95); }
+      .challenge-number {
+        min-width: 56px;
+        padding: 7px 10px;
+        font-size: 22px;
+        font-weight: 800;
+        line-height: 1.1;
+        color: var(--gold);
+        background: var(--panel);
+        border: 1px solid var(--panel-line);
+        border-radius: 999px;
+        font-variant-numeric: tabular-nums;
+      }
+      .challenge-start {
+        min-height: 44px;
+        padding: 7px 24px;
+        font-family: inherit;
+        font-size: 17px;
+        font-weight: 800;
+        color: #3d2e02;
+        background: var(--gold);
+        border: 2px solid var(--gold);
+        border-radius: 999px;
+        cursor: pointer;
+      }
+      .challenge-start:active { transform: scale(0.97); }
       .challenge-text {
         margin: 0 auto;
         width: fit-content;
@@ -545,7 +580,12 @@
         </div>
         <p class="prompt" id="promptText">Tap a card to discard</p>
         <div class="challenge-row" id="challengeRow">
-          <button type="button" class="challenge-btn" id="challengeBtn">Pick my challenge</button>
+          <div class="challenge-picker" id="challengePicker" role="group" aria-label="Challenge number, 1 to 30">
+            <button type="button" class="challenge-step" id="challengeMinus" aria-label="Lower challenge number">−</button>
+            <div class="challenge-number" id="challengeNumber" aria-live="polite">10</div>
+            <button type="button" class="challenge-step" id="challengePlus" aria-label="Raise challenge number">+</button>
+            <button type="button" class="challenge-start" id="challengeStart">Start</button>
+          </div>
           <p class="challenge-text" id="challengeText" aria-live="polite" hidden></p>
         </div>
       </div>
@@ -594,6 +634,8 @@
 
         var SAVE_KEY = "reach31.v1";
         var SHOW_TOTAL_KEY = "reach31.showTotal";
+        var CHALLENGE_PICK_KEY = "reach31.challengePick";
+        var ROW_SIZE = 4;
         var SUITS = { S: "♠", H: "♥", D: "♦", C: "♣" };
         var SUIT_NAMES = { S: "spades", H: "hearts", D: "diamonds", C: "clubs" };
         var RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
@@ -659,33 +701,56 @@
         try {
           showTotal = localStorage.getItem(SHOW_TOTAL_KEY) === "1";
         } catch (e) { showTotal = false; }
+        // The challenge number the player picks with the - and +
+        // buttons, 1 to 30. The game remembers the number picked
+        // last time, so each new game starts from it.
+        var challengePick = 10;
+        var hasStoredPick = false;
+        try {
+          var storedPick = parseInt(localStorage.getItem(CHALLENGE_PICK_KEY), 10);
+          if (storedPick >= 1 && storedPick <= 30) {
+            challengePick = storedPick;
+            hasStoredPick = true;
+          }
+        } catch (e) { /* keep the default */ }
+        function rememberPick() {
+          hasStoredPick = true;
+          try {
+            localStorage.setItem(CHALLENGE_PICK_KEY, String(challengePick));
+          } catch (e) { /* saving unavailable; pick still works */ }
+        }
 
         function cardsText(n) {
           return n + (n === 1 ? " card" : " cards");
         }
 
-        // At the start of each game the player pushes "Pick my
-        // challenge" and the button randomly picks the number, 5 to
-        // 20: reach exactly 31 using that many cards from the deck or
-        // fewer, or lose. challengeMode is "unpicked" until the
-        // button is pushed, then "picked" with the number in
+        // At the start of each game the player picks their own
+        // challenge number, 1 to 30, with the - and + buttons and
+        // taps Start: reach exactly 31 using that many replacement
+        // cards or fewer, or lose. Every replacement counts, deck
+        // draw or discard pick alike. challengeMode is "unpicked"
+        // until Start is tapped, then "picked" with the number in
         // challenge. "plain" is a game with no challenge at all: a
-        // save from before this button existed that was already
+        // save from before the challenge existed that was already
         // mid-game finishes that way, with no lose condition.
-        function randomChallenge() {
-          return 5 + randBelow(16);
-        }
         function validChallenge(v) {
           return typeof v === "number" && isFinite(v) &&
-            Math.floor(v) === v && v >= 1;
+            Math.floor(v) === v && v >= 1 && v <= 30;
         }
 
         // Play goes in sets of 5 wins. setScores holds the cards-used
-        // score of each win in the current set, oldest first: Games won
-        // is its length, Best is the lowest score in it, and Last game
-        // is its most recent score. When the 5th win lands the set is
+        // score of each win in the current set, oldest first: Best is
+        // the lowest score in it and Last game is its most recent
+        // score. Games won is setScores plus setWinsCarried, wins
+        // carried over from before replacements counted: their scores
+        // were set the easy way, so Best and Last started fresh while
+        // the win count carried on. When the 5th win lands the set is
         // complete; the records stay on the win screen and reset when
         // the next game starts.
+        function totalWins(s) {
+          return (s.setWinsCarried || 0) +
+            (Array.isArray(s.setScores) ? s.setScores.length : 0);
+        }
         function cleanScores(v) {
           if (!Array.isArray(v)) return null;
           return v.filter(function (n) {
@@ -727,13 +792,16 @@
           var prevScores = cleanScores(s.setScores) || [];
           var prevBest = bestOf(prevScores);
           var prevLast = prevScores.length ? prevScores[prevScores.length - 1] : null;
+          var prevWins = (s.setWinsCarried || 0) + prevScores.length;
           s.setScores = prevScores.concat(used).slice(-5);
           s.recentScores = s.setScores.slice();
-          s.gamesWon = s.setScores.length;
+          s.gamesWon = totalWins(s);
           s.lastCards = used;
           s.bestCards = bestOf(s.setScores);
           var message;
-          if (prevLast === null) {
+          if (prevLast === null && prevWins > 0) {
+            message = cardsText(used) + " used — first score with replacements counting. That's the score to beat!";
+          } else if (prevLast === null) {
             message = "First win of the set — " + cardsText(used) + " used. That's the score to beat!";
           } else if (prevBest !== null && used < prevBest) {
             message = cardsText(used) + " used — New best! You beat your last game (" + prevLast + ").";
@@ -748,7 +816,7 @@
           } else {
             message = cardsText(used) + " used — last game was " + prevLast + ". Try to beat it!";
           }
-          if (s.setScores.length >= 5) {
+          if (totalWins(s) >= 5) {
             message += " Set complete! Best of the set: " + cardsText(s.bestCards) +
               ". Records reset — a new set starts with your next game.";
           }
@@ -762,7 +830,12 @@
           // the set is complete (5 wins) — then everything resets and
           // a new set starts.
           var setScores = setScoresFrom(prev) || [];
-          if (setScores.length >= 5) setScores = [];
+          var setWinsCarried = prev && typeof prev.setWinsCarried === "number"
+            ? prev.setWinsCarried : 0;
+          if (setWinsCarried + setScores.length >= 5) {
+            setScores = [];
+            setWinsCarried = 0;
+          }
           var s = {
             hand: hand,
             deck: deck,
@@ -770,7 +843,9 @@
             file: [],
             cardsUsed: 0,
             turns: 0,
-            gamesWon: setScores.length,
+            gamesWon: setWinsCarried + setScores.length,
+            setWinsCarried: setWinsCarried,
+            rulesVersion: 2,
             setScores: setScores,
             recentScores: setScores.slice(),
             bestCards: bestOf(setScores),
@@ -778,14 +853,14 @@
             winMessage: "",
             step: "discard", // "discard" | "pick"
             pendingIndex: null,
-            pendingSeventh: null,
+            pendingOverflow: null,
             won: false,
             missed: false,
             challenge: null,
             challengeMode: "unpicked",
             history: []
           };
-          // A hand dealt as exactly 31 wins at once, no button push
+          // A hand dealt as exactly 31 wins at once, no number
           // needed.
           if (handTotal(hand) === 31) {
             s.won = true;
@@ -803,6 +878,8 @@
             cardsUsed: state.cardsUsed,
             turns: state.turns,
             gamesWon: state.gamesWon,
+            setWinsCarried: state.setWinsCarried || 0,
+            rulesVersion: 2,
             setScores: state.setScores.slice(),
             recentScores: state.recentScores.slice(),
             bestCards: state.bestCards,
@@ -810,7 +887,7 @@
             winMessage: state.winMessage,
             step: state.step,
             pendingIndex: state.pendingIndex,
-            pendingSeventh: state.pendingSeventh || null,
+            pendingOverflow: state.pendingOverflow || null,
             won: state.won,
             missed: state.missed,
             challenge: state.challenge,
@@ -839,12 +916,20 @@
             // Older saves have no discard file or cards-used counter.
             if (!Array.isArray(s.file)) s.file = [];
             if (typeof s.cardsUsed !== "number" || s.cardsUsed < 0) s.cardsUsed = 0;
-            // Older saves have no pending 7th card. A save left mid-pick
-            // with 6 in the row under the old rule has none either, so
-            // that pick loads free, as the new rule allows.
-            if (!validCard(s.pendingSeventh)) s.pendingSeventh = null;
+            // The discard that overflowed a full row, waiting aside
+            // during the forced pick. Older saves call it
+            // pendingSeventh, from when the row held 6. A save left
+            // mid-pick with 5 or 6 in the row under the old rule has
+            // none: that pick was free when the discard was made, so
+            // it loads free, and the row counts as full from the
+            // next discard on.
+            if (!validCard(s.pendingOverflow)) {
+              s.pendingOverflow = validCard(s.pendingSeventh)
+                ? s.pendingSeventh : null;
+            }
+            delete s.pendingSeventh;
             var all = s.hand.concat(s.deck, s.discards, s.file,
-              s.pendingSeventh ? [s.pendingSeventh] : []);
+              s.pendingOverflow ? [s.pendingOverflow] : []);
             if (all.length !== 52) return null;
             var seen = {};
             for (var i = 0; i < all.length; i++) {
@@ -861,45 +946,66 @@
             // Start the current set from the saved scores: a setScores
             // list as it stands (a completed set of 5 stays until the
             // next game), an older rolling recentScores list only when
-            // it holds fewer than 5, otherwise a fresh set. Games won,
-            // Best and Last game all come from the set.
+            // it holds fewer than 5, otherwise a fresh set.
+            var oldRules = s.rulesVersion !== 2;
             var setScores = setScoresFrom(s) || [];
+            if (oldRules) {
+              // Cards used used to count deck draws only; now every
+              // replacement counts. The old Best and Last game were
+              // set the easy way, so they start fresh, but Games won
+              // in the set carries on.
+              s.setWinsCarried = setScores.length;
+              setScores = [];
+              if (s.won) s.winMessage = "";
+            } else {
+              s.setWinsCarried =
+                typeof s.setWinsCarried === "number" && s.setWinsCarried > 0
+                  ? Math.min(Math.floor(s.setWinsCarried), 5) : 0;
+              if (s.setWinsCarried + setScores.length > 5) {
+                s.setWinsCarried = 5 - setScores.length;
+              }
+            }
+            s.rulesVersion = 2;
             s.setScores = setScores;
             s.recentScores = setScores.slice();
-            s.gamesWon = setScores.length;
+            s.gamesWon = totalWins(s);
             s.lastCards = setScores.length ? setScores[setScores.length - 1] : null;
             s.bestCards = bestOf(setScores);
             if (typeof s.winMessage !== "string") s.winMessage = "";
             s.won = !!s.won;
             s.missed = !!s.missed;
             delete s.challengeRevealed;
-            if (s.challengeMode === "picked" && validChallenge(s.challenge) &&
-                s.challenge <= 20) {
-              // A save with the button already pushed: the number
-              // stands — including one below 5 picked under the
-              // brief 1-to-15 range — and a draw already over it
-              // has lost the game.
+            if (s.challengeMode === "picked" && validChallenge(s.challenge)) {
+              // A save with the number already set: it stands, and a
+              // replacement already over it has lost the game. From
+              // here every replacement counts against it, discard
+              // picks included; the count so far stands as it was,
+              // so loading never loses a game on the spot.
+              if (!hasStoredPick) {
+                challengePick = s.challenge;
+                rememberPick();
+              }
               if (!s.won && s.cardsUsed > s.challenge) s.missed = true;
             } else if (s.challengeMode === "unpicked" && !s.missed) {
               s.challenge = null;
             } else if (s.challengeMode === "plain" && !s.missed) {
               s.challenge = null;
             } else if ((s.won || s.missed) && validChallenge(s.challenge)) {
-              // A finished game from before the button existed keeps
+              // A finished game from before the picker existed keeps
               // the challenge it ended with, so its banner still
               // reads as it did. Undoing a missed game back into
               // play keeps that number too.
               s.challengeMode = "picked";
             } else if (s.cardsUsed > 0) {
-              // A save from before the button existed, already
+              // A save from before the challenge existed, already
               // mid-game: it finishes as a plain game, no challenge
               // and no lose condition.
               s.challenge = null;
               s.challengeMode = "plain";
               s.missed = false;
             } else {
-              // A save at the start of a game: the button shows,
-              // waiting to be pushed.
+              // A save at the start of a game: the picker shows,
+              // waiting for a number and Start.
               s.challenge = null;
               s.challengeMode = "unpicked";
               s.missed = false;
@@ -908,15 +1014,19 @@
                 (typeof s.pendingIndex !== "number" || s.pendingIndex < 0 || s.pendingIndex > 4)) {
               s.pendingIndex = null;
             }
-            if (s.pendingSeventh &&
-                (s.step !== "pick" || s.won || s.discards.length < 6)) return null;
+            if (s.pendingOverflow &&
+                (s.step !== "pick" || s.won || s.discards.length < ROW_SIZE)) return null;
             if (!Array.isArray(s.history)) s.history = [];
             s.history = s.history.filter(function (h) {
               return h && Array.isArray(h.hand) && Array.isArray(h.deck) && Array.isArray(h.discards);
             }).slice(-100);
             s.history.forEach(function (h) {
               if (!Array.isArray(h.file)) h.file = [];
-              if (!validCard(h.pendingSeventh)) h.pendingSeventh = null;
+              if (!validCard(h.pendingOverflow)) {
+                h.pendingOverflow = validCard(h.pendingSeventh)
+                  ? h.pendingSeventh : null;
+              }
+              delete h.pendingSeventh;
               if (typeof h.cardsUsed !== "number" || h.cardsUsed < 0) h.cardsUsed = 0;
               // Snapshots from older saves have no scores; leave them
               // undefined so undo keeps the current scores for those.
@@ -930,9 +1040,24 @@
               // records standing for those.
               if ("setScores" in h || "recentScores" in h || "lastCards" in h) {
                 var hScores = setScoresFrom(h) || [];
+                if (oldRules) {
+                  // Same fresh start as the save itself, so undoing
+                  // back to an old snapshot restores the carried win
+                  // count with no old scores.
+                  h.setWinsCarried = hScores.length;
+                  hScores = [];
+                  if ("winMessage" in h) h.winMessage = "";
+                } else {
+                  h.setWinsCarried =
+                    typeof h.setWinsCarried === "number" && h.setWinsCarried > 0
+                      ? Math.min(Math.floor(h.setWinsCarried), 5) : 0;
+                  if (h.setWinsCarried + hScores.length > 5) {
+                    h.setWinsCarried = 5 - hScores.length;
+                  }
+                }
                 h.setScores = hScores;
                 h.recentScores = hScores.slice();
-                h.gamesWon = hScores.length;
+                h.gamesWon = h.setWinsCarried + hScores.length;
                 if ("lastCards" in h) {
                   h.lastCards = hScores.length ? hScores[hScores.length - 1] : null;
                 }
@@ -955,8 +1080,9 @@
 
         /* ---------- Game actions ---------- */
 
-        // Play does not begin until the challenge button is pushed.
-        // A hand dealt as 31 has already won, so it needs no push.
+        // Play does not begin until the player picks a number and
+        // taps Start. A hand dealt as 31 has already won, so it
+        // needs no number.
         function awaitingChallenge() {
           return state.challengeMode === "unpicked" && !state.won;
         }
@@ -967,13 +1093,15 @@
           state.history.push(snapshot());
           if (state.history.length > 100) state.history.shift();
           var card = state.hand.splice(index, 1)[0];
-          if (state.discards.length >= 6) {
-            // Seventh discard: the row is already full, so this card
-            // waits aside. This turn's pick must come from the row;
-            // afterwards the card becomes spot 1 of the fresh row.
-            state.pendingSeventh = card;
+          if (state.discards.length >= ROW_SIZE) {
+            // The row is already full (4, or 5-6 from a save under
+            // the old row of 6), so this card waits aside. This
+            // turn's pick must come from the row; afterwards the
+            // rest of the row goes to the file and this card becomes
+            // spot 1 of the fresh row.
+            state.pendingOverflow = card;
           } else {
-            // Includes the 6th discard filling the last spot: that
+            // Includes the 4th discard filling the last spot: that
             // turn's pick stays free, deck or any discard.
             state.discards.push(card);
           }
@@ -984,7 +1112,7 @@
           render();
         }
 
-        function takeCard(card, fromDeck) {
+        function takeCard(card) {
           var at = state.pendingIndex === null ? state.hand.length : state.pendingIndex;
           state.hand.splice(at, 0, card);
           lastPickedIndex = at;
@@ -992,11 +1120,12 @@
           state.step = "discard";
           state.turns += 1;
           var justWon = false;
-          if (fromDeck && state.challengeMode === "picked" &&
+          if (state.challengeMode === "picked" &&
               state.cardsUsed > state.challenge) {
-            // The draw that goes over the challenge number loses
-            // the game — even if that card makes 31. A missed
-            // challenge records no win; the set carries on.
+            // Every replacement counts, deck or discard. The one
+            // that goes over the challenge number loses the game —
+            // even if that card makes 31. A missed challenge
+            // records no win; the set carries on.
             state.missed = true;
           } else if (handTotal(state.hand) === 31) {
             state.won = true;
@@ -1011,7 +1140,7 @@
         function pickFromDeck() {
           if (state.won || state.missed || awaitingChallenge() ||
               state.step !== "pick") return;
-          if (state.pendingSeventh) return; // seventh discard: pick must come from the discards
+          if (state.pendingOverflow) return; // row overflowed: pick must come from the discards
           if (state.deck.length === 0) {
             // Deck ran out: shuffle the discard file into a new deck, then draw.
             // The discard row stays as it is.
@@ -1025,31 +1154,40 @@
             }
           }
           state.cardsUsed += 1;
-          takeCard(state.deck.pop(), true);
+          takeCard(state.deck.pop());
         }
 
         function pickFromDiscards(index) {
           if (state.won || state.missed || awaitingChallenge() ||
               state.step !== "pick") return;
-          var seventh = state.pendingSeventh;
+          var overflow = state.pendingOverflow;
           var card = state.discards.splice(index, 1)[0];
-          if (seventh) {
-            // Forced pick done: the 5 cards left in the row go into
-            // the discard file, and the 7th discarded card becomes
-            // spot 1 of the fresh row.
+          if (overflow) {
+            // Forced pick done: the cards left in the row (3, or
+            // more from an old save) go into the discard file, and
+            // the overflow card becomes spot 1 of the fresh row.
             state.file = state.file.concat(state.discards);
-            state.discards = [seventh];
-            state.pendingSeventh = null;
+            state.discards = [overflow];
+            state.pendingOverflow = null;
           }
-          takeCard(card, false);
+          state.cardsUsed += 1;
+          takeCard(card);
         }
 
-        // Pushed once, at the start: the button randomly picks the
-        // challenge number and shows it. It cannot be re-picked.
-        function pickMyChallenge() {
+        // The - and + buttons set the number, 1 to 30; Start locks
+        // it in for this game. The number is remembered, so the
+        // next game starts from the one picked last time.
+        function adjustChallenge(delta) {
           if (!awaitingChallenge() || state.missed) return;
-          state.challenge = randomChallenge();
+          challengePick = Math.min(30, Math.max(1, challengePick + delta));
+          rememberPick();
+          render();
+        }
+        function startChallenge() {
+          if (!awaitingChallenge() || state.missed) return;
+          state.challenge = challengePick;
           state.challengeMode = "picked";
+          rememberPick();
           save();
           render();
         }
@@ -1078,8 +1216,9 @@
             // with it — including undoing a set completion back to 4
             // wins with its records intact.
             state.setScores = prev.setScores.slice();
+            state.setWinsCarried = prev.setWinsCarried || 0;
             state.recentScores = state.setScores.slice();
-            state.gamesWon = state.setScores.length;
+            state.gamesWon = totalWins(state);
             state.bestCards = bestOf(state.setScores);
             state.lastCards = state.setScores.length
               ? state.setScores[state.setScores.length - 1] : null;
@@ -1093,12 +1232,14 @@
           if (typeof prev.winMessage !== "undefined") state.winMessage = prev.winMessage;
           state.step = prev.step;
           state.pendingIndex = prev.pendingIndex;
-          state.pendingSeventh = validCard(prev.pendingSeventh) ? prev.pendingSeventh : null;
+          state.pendingOverflow = validCard(prev.pendingOverflow)
+            ? prev.pendingOverflow
+            : (validCard(prev.pendingSeventh) ? prev.pendingSeventh : null);
           state.won = prev.won;
           state.missed = !!prev.missed;
-          // The challenge number stays as picked: undoing the draw
-          // that lost the game restores play under the same number,
-          // and undo never un-picks it.
+          // The challenge number stays as picked: undoing the
+          // replacement that lost the game restores play under the
+          // same number, and undo never un-picks it.
           lastPickedIndex = -1;
           save();
           render();
@@ -1144,7 +1285,11 @@
           lastPill: document.getElementById("lastPill"),
           promptText: document.getElementById("promptText"),
           challengeRow: document.getElementById("challengeRow"),
-          challengeBtn: document.getElementById("challengeBtn"),
+          challengePicker: document.getElementById("challengePicker"),
+          challengeMinus: document.getElementById("challengeMinus"),
+          challengeNumber: document.getElementById("challengeNumber"),
+          challengePlus: document.getElementById("challengePlus"),
+          challengeStart: document.getElementById("challengeStart"),
           challengeText: document.getElementById("challengeText"),
           winBanner: document.getElementById("winBanner"),
           bannerBig: document.getElementById("bannerBig"),
@@ -1165,9 +1310,9 @@
         function render() {
           els.turnsNum.textContent = state.turns;
           els.usedNum.textContent = state.cardsUsed;
-          els.wonNum.textContent = state.setScores.length;
+          els.wonNum.textContent = totalWins(state);
           els.gamePill.textContent = "Game " +
-            Math.min(state.setScores.length + 1, 5) + " of 5";
+            Math.min(totalWins(state) + 1, 5) + " of 5";
           var best = bestOf(state.setScores);
           els.bestPill.innerHTML = '<span class="score-label">Best:</span> ' +
             (best === null ? "—" : cardsText(best));
@@ -1183,12 +1328,12 @@
             els.promptText.textContent = "Challenge missed — game over";
             els.promptText.className = "prompt over";
           } else if (awaiting) {
-            els.promptText.textContent = "Push “Pick my challenge” to start";
+            els.promptText.textContent = "Pick your number, then tap Start";
             els.promptText.className = "prompt";
           } else if (state.step === "discard") {
             els.promptText.textContent = "Tap a card to discard";
             els.promptText.className = "prompt";
-          } else if (state.pendingSeventh) {
+          } else if (state.pendingOverflow) {
             els.promptText.textContent = "Row full — pick from the discards";
             els.promptText.className = "prompt";
           } else {
@@ -1198,15 +1343,18 @@
 
           if (state.challengeMode === "picked") {
             els.challengeRow.hidden = false;
-            els.challengeBtn.hidden = true;
+            els.challengePicker.hidden = true;
             els.challengeText.hidden = false;
             els.challengeText.textContent = "Challenge: win in " +
               cardsText(state.challenge) + " or fewer — used " +
               state.cardsUsed;
           } else if (awaiting && !state.missed) {
             els.challengeRow.hidden = false;
-            els.challengeBtn.hidden = false;
+            els.challengePicker.hidden = false;
             els.challengeText.hidden = true;
+            els.challengeNumber.textContent = challengePick;
+            els.challengeMinus.disabled = challengePick <= 1;
+            els.challengePlus.disabled = challengePick >= 30;
           } else {
             // A plain game, or a hand dealt as 31: no challenge row.
             els.challengeRow.hidden = true;
@@ -1231,10 +1379,10 @@
           } else if (state.missed) {
             els.bannerBig.textContent = "Challenge missed";
             els.winSub.textContent = "You needed 31 in " +
-              cardsText(state.challenge) + " or fewer — that draw was card " +
+              cardsText(state.challenge) + " or fewer — that replacement was card " +
               state.cardsUsed + ".";
             els.winScore.textContent =
-              "No win recorded. Undo last turn to take back the draw, or start a new game.";
+              "No win recorded. Undo last turn to take back the pick, or start a new game.";
             els.winBanner.className = "win-banner missed show";
           } else {
             els.winBanner.className = "win-banner";
@@ -1295,10 +1443,10 @@
 
           els.undoBtn.disabled = state.history.length === 0;
 
-          // Deck (not available only on the seventh discard's forced pick;
-          // at 6 down the pick is still free)
+          // Deck (not available only on the overflow discard's
+          // forced pick; at 4 down the pick is still free)
           var deckEmpty = state.deck.length === 0;
-          var forcedPick = state.step === "pick" && !!state.pendingSeventh;
+          var forcedPick = state.step === "pick" && !!state.pendingOverflow;
           els.deckBtn.disabled =
             state.step !== "pick" || !canPlay || forcedPick;
           els.deckBtn.className = "back deck-btn" + (deckEmpty ? " empty-deck" : "") +
@@ -1309,7 +1457,9 @@
             : "Pick the top card of the deck");
           els.deckCount.textContent = state.deck.length + " left";
 
-          els.discardCount.textContent = state.discards.length + " of 6";
+          els.discardCount.textContent = state.discards.length > ROW_SIZE
+            ? state.discards.length + " — full"
+            : state.discards.length + " of " + ROW_SIZE;
           els.fileCount.textContent = "Discard file: " + state.file.length;
 
           // Discards: identical backs in discard order, numbered by position.
@@ -1335,7 +1485,9 @@
         }
 
         els.totalBtn.addEventListener("click", toggleTotal);
-        els.challengeBtn.addEventListener("click", pickMyChallenge);
+        els.challengeMinus.addEventListener("click", function () { adjustChallenge(-1); });
+        els.challengePlus.addEventListener("click", function () { adjustChallenge(1); });
+        els.challengeStart.addEventListener("click", startChallenge);
         els.deckBtn.addEventListener("click", pickFromDeck);
         els.undoBtn.addEventListener("click", undo);
         document.getElementById("newBtn").addEventListener("click", newGame);
