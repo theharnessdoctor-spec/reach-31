@@ -1281,11 +1281,17 @@
             els.handRow.appendChild(btn);
           }
 
-          // Just the total number of the cards showing, when turned on.
+          // Just the total number, when turned on — but only with a
+          // full hand of five cards. Mid-turn, after a discard and
+          // before the pick, the total blanks out until the hand is
+          // back to five. The pill stays in place, blank, so nothing
+          // on the page shifts.
           els.totalBtn.textContent = showTotal ? "Hide total" : "Show total";
           els.totalBtn.setAttribute("aria-pressed", showTotal ? "true" : "false");
           els.totalValue.hidden = !showTotal;
-          els.totalValue.textContent = "Total: " + handTotal(state.hand);
+          els.totalValue.textContent = state.hand.length === 5
+            ? "Total: " + handTotal(state.hand)
+            : "Total: —";
 
           els.undoBtn.disabled = state.history.length === 0;
 
